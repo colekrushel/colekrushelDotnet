@@ -3,6 +3,7 @@ import fragmentShader from './shaders/highlightNearMouseFragment.glsl?raw';
 import vertexShader from './shaders/highlightNearMouseVertex.glsl?raw';
 
 document.addEventListener("DOMContentLoaded", init);
+document.addEventListener("keydown", handleKeyDown);
 
 //global rendering objects
 
@@ -27,11 +28,20 @@ const FACES = {
 
 var currentFace = FACES.front;
 
+const activeFaceTri = {
+    mesh,
+    distAlongNormal,
+    transitionState //none, forwards, backwards
+}
+
+var activeFaceTris = []; //array to hold meshes for the active 'face tris'; triangles filling in the hole in the 3 sub-pyramids
+//used for interactivity mimicking the behavior of the 2d canvas scene.
+
 //uniforms for shaders
 const uniforms = {
     uMouse: {value: new THREE.Vector2(0.5, 0.5)},
     uResolution: {value: new THREE.Vector2(window.innerWidth, window.innerHeight)},
-    uBaseColor: {value: new THREE.Color(0x4f4f4f)},
+    uBaseColor: {value: new THREE.Color(0xffffff)},
     uColorNear: {value: new THREE.Color(0x4d4dff)},
     uRadius: {value: 0.2},        //fraction of screen height
     uDepthPower: {value: 1.0},     //higher = deeper pyramids lose the highlight faster
@@ -49,13 +59,45 @@ const cursorHighlightMaterial = new THREE.ShaderMaterial({
     fragmentShader
 });
 
+const raycaster = new THREE.Raycaster();
+var mouseInScene = new THREE.Vector2();
+
 //events
 window.addEventListener('pointermove', (e) => {
     uniforms.uMouse.value.set(
         e.clientX / window.innerWidth,
         1.0 - e.clientY / window.innerHeight
     );
+    //convert mouse coord to normalized device coords (-1 to +1)
+    mouseInScene.x = (e.clientX / window.innerWidth) * 2 - 1;
+    mouseInScene.y = -(e.clientY / window.innerHeight) * 2 + 1;
+    //check if cursor was moved to hover over any of the 'active face tris'
+    checkIntersect();
 });
+
+
+// FOR DEBUGGING
+function handleKeyDown(e){
+    switch(e.code){
+        case "KeyD":
+            setFace(FACES.right);
+        break;
+    }
+}
+
+function checkIntersect(){
+    //
+    raycaster.setFromCamera(mouseInScene, camera);
+
+    //check intersection with the active face tris (only one could ever succeed at a time)
+    for(const activeTri of activeFaceTris){
+        const intersects = raycaster.intersectObject(activeTri, false);
+        if(intersects.length > 0){
+            //player hovering over one of the tris; toggle its 'onhover' effect.
+            console.log("PLAYER ENTER ACTIVE TRI");
+        }
+    }
+}
 
 //returns {position, target, up} for a camera looking at a face
 function faceView(face, margin = 1.1){
@@ -145,6 +187,71 @@ function createFractalPositions(depth){
     return nodes;
 }
 
+function createHighlightTris(face){
+    //create a triangle plane to 'fill' the empty space in the center of the 3 sub-pyramids facing the camera.
+
+    //we want 3 faces
+    let miniTris = [];
+    //top
+    let topTri = [];
+    let verts = new Float32Array(9);
+    //move bottom two corners of face along vertex from corner to apex
+    topTri[0] = face[0].clone().addScaledVector((P.clone().sub(face[0])), 0.75);
+    topTri[0].toArray(verts, 0);
+    topTri[1] = face[1].clone().addScaledVector((P.clone().sub(face[1])), 0.75);
+    topTri[1].toArray(verts, 3);
+    //apex vector
+    topTri[2] = face[2].clone().addScaledVector((new THREE.Vector3(0, -H, 1)), 0.5);
+    //topTri[2] = face[2].clone().add(new THREE.Vector3(0, -H/2, 1));
+    topTri[2].toArray(verts, 6);
+    miniTris.push(verts);
+    //bottom right tri
+    //move 
+    let verts2 = new Float32Array(9);
+    //bottom left
+    let moveVec = new THREE.Vector3;
+    moveVec = topTri[2].clone().sub(topTri[0]);
+    //bottom left
+    topTri[0].clone().addScaledVector((moveVec), 2).toArray(verts2, 0);
+    //bottom right
+    topTri[1].clone().addScaledVector((moveVec), 2).toArray(verts2, 3);
+    //top
+    topTri[2].clone().addScaledVector((moveVec), 2).toArray(verts2, 6);
+    miniTris.push(verts2);
+
+    //bottom left tri
+    let verts3 = new Float32Array(9);
+    //create by moving a copy of the top tri along vertices
+    moveVec = new THREE.Vector3;
+    moveVec = topTri[2].clone().sub(topTri[1]);
+    //bottom left
+    topTri[0].clone().addScaledVector((moveVec), 2).toArray(verts3, 0);
+    //bottom right
+    topTri[1].clone().addScaledVector((moveVec), 2).toArray(verts3, 3);
+    //top
+    topTri[2].clone().addScaledVector((moveVec), 2).toArray(verts3, 6);
+    miniTris.push(verts3);
+    //add triangles to scene
+    for(const triVerts of miniTris){
+        makeTriMesh(triVerts);
+    }
+
+}
+
+function makeTriMesh(vertices){
+    console.log(vertices);
+    const triGeo = new THREE.BufferGeometry();
+    triGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    triGeo.computeVertexNormals();
+    const triMat = new THREE.MeshBasicMaterial({
+        color: 0xff00ff,
+        side: THREE.DoubleSide
+    });
+    var tri = new THREE.Mesh(triGeo, triMat);
+    scene.add(tri);
+    activeFaceTris.push(tri);
+}
+
 function init(){
 
     //init scene
@@ -187,6 +294,8 @@ function init(){
     fractal.instanceMatrix.needsUpdate = true;
     //fractal.instanceColor.needsUpdate = true;
     scene.add(fractal);
+
+    createHighlightTris(currentFace);
     
 
     //const cameraLight = new THREE.PointLight(0xffffff, 5, 5, 1); //color, intensity, distance, decay
