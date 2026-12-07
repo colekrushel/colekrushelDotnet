@@ -105,7 +105,32 @@ window.addEventListener('pointermove', (e) => {
 function handleKeyDown(e){
     switch(e.code){
         case "KeyD":
-            setFace(FACES.right);
+            if(currentFace == FACES.front){
+                setFace(FACES.right);
+            } else if (currentFace == FACES.right){
+                setFace(FACES.back);
+            } else if(currentFace == FACES.back){
+                setFace(FACES.left);
+            } else if(currentFace == FACES.left){
+                setFace(FACES.front);
+            } else {
+                setFace(FACES.front);
+            }
+            
+        break;
+        case "KeyA":
+            if(currentFace == FACES.front){
+                setFace(FACES.left);
+            } else if (currentFace == FACES.left){
+                setFace(FACES.back);
+            } else if(currentFace == FACES.back){
+                setFace(FACES.right);
+            } else if(currentFace == FACES.right){
+                setFace(FACES.front);
+            } else {
+                setFace(FACES.front);
+            }
+            
         break;
     }
 }
@@ -114,6 +139,9 @@ function handleClick(){
     if(activeFaceTri.mesh != null){
         //we want to pan the camera to the subsection of the pyramid that the user clicks on (corresponding to the active tri mesh).
         //read userdata of clicked mesh
+
+        //dont handle clicks while camera is animating
+        if(camAnimation.active == true) return;
 
         //check if we want to transition or display a menu instead;
         if(!!document.querySelector(".showContent").querySelector('[data-transitiontarget]')){
@@ -173,6 +201,7 @@ function handleClick(){
             console.log(nextFace);
         }
 
+        resetFaceTri(activeFaceTri);
         //set face
         currentOrientation = activeFaceTri.mesh.userData.orientation;
         prevFaces.push(currentFace);
@@ -186,6 +215,9 @@ function handleClick(){
 
 function checkIntersect(){
     //
+    //dont handle clicks while camera is animating
+    if(camAnimation.active == true) return;
+
     raycaster.setFromCamera(mouseInScene, camera);
 
     //check intersection with the active face tris (only one could ever succeed at a time)
@@ -214,6 +246,7 @@ function checkIntersect(){
 }
 
 function resetFaceTri(ft){
+     if(ft.mesh != null)ft.mesh.material.color.set(defaultFaceTriColor);
     ft.distAlongNormal = 0;
     ft.enabled = true;
 }
@@ -554,7 +587,7 @@ function handleTriFX(delta){
 
 function handleTriFillOnHover(delta){
     //lerp hover fill
-    const alpha = 1 - Math.exp(-5 * delta);
+    const alpha = 1 - Math.exp(-10 * delta);
     if(activeFaceTri.enabled){
         activeFaceTri.mesh.material.color.lerpHSL(filledFaceTriColor, alpha);
         //move along normal towards camera
