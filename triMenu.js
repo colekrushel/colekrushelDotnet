@@ -27,6 +27,9 @@
 		var currentLayer = 0; //0 is top/default state
 		var isTransitioning = false;
 		var transitionTimer = 0;
+		const TRANSITION_DURATION = 0.8; //seconds; keep in sync with camera transition duration in renderedMenu.js
+		var transitionStart = 0; //performance.now() when the transition began
+		var transitionFrom = null; //values at the start of the transition
 		var finalxOffset;
 		var finalyOffset;
 		var finalSize;
@@ -61,8 +64,6 @@
 		var infoPanel;
 
 		var overlay;
-
-
 
 
 		function init(e){
@@ -203,6 +204,12 @@
 				}
 				let s = {xOff: triXPos, yOff: yOffset, size: triHeightGlobal}
 				stages[currentLayer] = s;
+				//the drawn sierpinski is always the root one; triXPos/yOffset/triHeightGlobal are its screen transform
+				//the current view is at the screen center with size initialTriHeight
+				//so each sub tri is at a fixed screen offset d * r0. zooming in = scale everything by 2 about the screen center
+				//then translate to place the the clicked sub tri at the center: newOffset = 2 * offset - 2 * d * r0
+				const r0 = initialTriHeight;
+				const h0 = r0 * Math.sqrt(3)/2;
 				if(currentLayer == 0)mainBranch = activeTriFill;
 	
                  //read tri clicked on and grab the next trigroup 
@@ -228,8 +235,9 @@
 						mainBranch = TRIS.NONE;
 						break;
 					case TRIS.TOP: 
-						finalxOffset = triXPos; //shouldnt have to move x for top tri 
-						finalyOffset = yOffset + triHeightGlobal * Math.sqrt(3)/2;
+						//top sub tri is at d = (0, -h0/2)
+						finalxOffset = 2 * triXPos;
+						finalyOffset = 2 * yOffset + h0;
 						finalSize = triHeightGlobal * 2;
 						sierpinskiDepth += 1;
 						currentLayer += 1;
@@ -244,8 +252,9 @@
 						}
 						break;
 					case TRIS.RIGHT: 
-							finalxOffset = triXPos - triHeightGlobal;
-							finalyOffset = yOffset - triHeightGlobal * Math.sqrt(3)/2;
+							//right sub tri is at d = (r0/2, h0/2)
+							finalxOffset = 2 * triXPos - r0;
+							finalyOffset = 2 * yOffset - h0;
 							finalSize = triHeightGlobal * 2;
 							sierpinskiDepth += 1;
 							currentLayer += 1;
@@ -260,8 +269,9 @@
 							}
 						break;
 					case TRIS.LEFT: 
-							finalxOffset = triXPos + triHeightGlobal;
-							finalyOffset = yOffset - triHeightGlobal * Math.sqrt(3)/2;
+							//left sub tri is at d = (-r0/2, h0/2)
+							finalxOffset = 2 * triXPos + r0;
+							finalyOffset = 2 * yOffset - h0;
 							finalSize = triHeightGlobal * 2;
 							sierpinskiDepth += 1;
 							currentLayer += 1;
@@ -281,6 +291,8 @@
 				activeTriFill = 0;
 				lastActiveTriFill = 0;
 				transitionTimer = 0;
+				transitionStart = performance.now();
+				transitionFrom = {x: triXPos, y: yOffset, size: triHeightGlobal, depth: depthSizeMult};
 				isTransitioning = true;
 				document.body.style.cursor = 'default';
 
@@ -505,10 +517,17 @@
 
 		function handleTriTransition(){
 			//console.log("transitioning... " + triHeightGlobal);
-			triXPos = lerp(triXPos, finalxOffset, transitionTimer);
-			yOffset = lerp(yOffset, finalyOffset, transitionTimer);
-			triHeightGlobal = lerp(triHeightGlobal, finalSize, transitionTimer);
-			depthSizeMult = lerp(depthSizeMult, currentLayer+1, transitionTimer);
+			transitionTimer = Math.min((performance.now() - transitionStart) / 1000 / TRANSITION_DURATION, 1);
+			const k = easeInOutCubic(transitionTimer);
+			//camera target (world point at screen center) moves linearly,
+			//and camera distance moves linearly. apparent size is proportional to 1/distance, so lerp 1/size
+			//world coords here are the root sierpinski's own space so the screen center's world point is -offset/size
+			triHeightGlobal = 1 / lerp(1 / transitionFrom.size, 1 / finalSize, k);
+			const centerX = lerp(-transitionFrom.x / transitionFrom.size, -finalxOffset / finalSize, k);
+			const centerY = lerp(-transitionFrom.y / transitionFrom.size, -finalyOffset / finalSize, k);
+			triXPos = -centerX * triHeightGlobal;
+			yOffset = -centerY * triHeightGlobal;
+			depthSizeMult = lerp(transitionFrom.depth, currentLayer+1, k);
 
             //transition html elements as well if they
             //if(triGroups[currentLayer] != null)positionTriGroup(triGroups[0], 0);
@@ -517,8 +536,7 @@
             //positionTriGroup(incomingTriGroup, 1);
 			positionTriGroup(triGroups[0], false);
 
-			transitionTimer += 0.005;
-			if(transitionTimer >= .22){
+			if(transitionTimer >= 1){
 				transitionTimer = 0;
 				isTransitioning = false;
 				//snap to finish
@@ -623,25 +641,6 @@
 			} else {
             	tgroup.style.fontSize =  (r/30) + "px";
 			}
-            // if(layer >= currentLayer){
-            //     if(layer-1 <= 1){
-            //         xoff = initialxOffset;
-            //         yoff = initialyOffset;
-            //         r = initialTriHeight;
-            //         triHeight = r * Math.sqrt(3)/2;
-            //     } else {
-            //         xoff = stages[layer-1].xOff;
-            //         yoff = stages[layer-1].yOff;
-            //         r = stages[layer-1].size;
-            //         triHeight = r * Math.sqrt(3)/2;
-            //     }
-
-            // } else {
-            //     xoff = triXPos;
-            //     yoff = yOffset;
-            //     r = triHeightGlobal;
-            //     triHeight = r * Math.sqrt(3)/2;
-            // }
 
             //center tri
             let ctri = tgroup.childNodes[7];
@@ -822,6 +821,10 @@
 		var cduration = 1000; //length in increments of animate loop calls
 		function colorsLoop(){
 			colorYPos = lerp(0, canvas.height, spike(time/cduration));
+		}
+
+		function easeInOutCubic(t){
+			return t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3) / 2;
 		}
 
 		function lerp(start, end, t) {

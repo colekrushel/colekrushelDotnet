@@ -13,6 +13,9 @@
 			--left-tri-position: 500px;
 		}
 		canvas {
+			position: fixed;
+			top: 0;
+			left: 0;
 			width: 100%;
 			height: 100%;
 		}
@@ -39,6 +42,9 @@
 			text-align: center;
 			position: fixed;
 			user-select: none; 
+		}
+		.triGroup:not(.showContent, .hideContent){
+			display: none;
 		}
 
 		.notActive {
@@ -236,26 +242,118 @@
 		.zoomable {
 			cursor: zoom-in;
 		}
+
+		#togglebtncontainer {
+			position: fixed;
+			top: 10px;
+			left: 10px;
+			z-index: 1000;
+		}
+		
+		#togglebtncontainer * {
+			color: white;
+			display:  block;
+			font-size: 20px;
+		}
+
+
+
+		#maincanvas {
+			background-color: black;
+		}
+
+		/* toggle switch */
+
+		.switch {
+			position: relative;
+			display: inline-block;
+			width: 60px;
+			height: 34px;
+		}
+
+		.switch input { 
+			opacity: 0;
+			width: 0;
+			height: 0;
+		}
+
+		.slider {
+			position: absolute;
+			cursor: pointer;
+			top: 0;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			background-color: #ccc;
+			-webkit-transition: .4s;
+			transition: .4s;
+		}
+
+		.slider:before {
+			position: absolute;
+			content: "";
+			height: 26px;
+			width: 26px;
+			left: 4px;
+			bottom: 4px;
+			background-color: white;
+			-webkit-transition: .4s;
+			transition: .4s;
+		}
+
+		input:checked + .slider {
+			background-color: #2196F3;
+		}
+
+		input:focus + .slider {
+			box-shadow: 0 0 1px #2196F3;
+		}
+
+		input:checked + .slider:before {
+			-webkit-transform: translateX(26px);
+			-ms-transform: translateX(26px);
+			transform: translateX(26px);
+		}
 		
 
     </style>
 
 	<!-- menu logic state storage; used for both menus? -->
 	<!-- old 2d menu -->
-    <!-- <script src="./triMenu.js"></script> -->
+    <script src="./triMenu.js"></script>
 	<!-- new 3d menu -->
 	<script type="module" src="./renderedMenu.js"></script>
+	<script>
+		document.addEventListener("DOMContentLoaded", init);
+		
+		function init(){
+			document.getElementById("togglebtn").addEventListener("click", (e) => {
+				const canvas = document.getElementById("maincanvas");
+				canvas.style.display = canvas.style.display === "none" ? "" : "none";
+			});
+		}
+
+	</script>
   </head>
   <body>
     <title>welcome</title>
-    <!-- <canvas id="maincanvas"></canvas> -->
+	<label id="togglebtncontainer" class="switch">
+		<div>
+			<input type="checkbox" id="togglebtn">
+			<span class="slider"></span>
+		</div>
+
+		
+	</label>
+	
+    <canvas id="maincanvas" style="display: none;"></canvas>
     <!--
 	views are organized as groups of threes a triGroup
 	each triGroup has three triContent blocks, which have text or images within them and can be designated as transitions (which makes them transition into their nested triContent when clicked)
 	the first triContent is displayed as the top tri, the second the bottom-right tri, and the third the bottom-left tri
 	
 	-->
-	<section class="triGroup" id="defaultGroup">
+	<section class="triGroup showContent" id="defaultGroup">
 		<div class="triContent" data-transitionTarget="AboutMe">
 			<h2>About Me</h2>
 		</div>

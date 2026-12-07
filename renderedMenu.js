@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import fragmentShader from './shaders/highlightNearMouseFragment.glsl?raw';
 import vertexShader from './shaders/highlightNearMouseVertex.glsl?raw';
+import { update } from 'three/examples/jsm/libs/tween.module.js';
 
 document.addEventListener("DOMContentLoaded", init);
 document.addEventListener("keydown", handleKeyDown);
+document.addEventListener("mousedown", handleClick);
 
 //global rendering objects
 
 var scene, camera, renderer, fractal;
+
+const clock = new THREE.Timer();
 
 //square base pyramid definition
 const H = Math.SQRT2;            // height chosen so all 8 edges have length 2
@@ -27,21 +31,42 @@ const FACES = {
 };
 
 var currentFace = FACES.front;
-
-const activeFaceTri = {
-    mesh,
-    distAlongNormal,
-    transitionState //none, forwards, backwards
-}
+var prevFaces = []; //for backtracing to prev faces
+var currentDepth = 0; 
+var prevDepth = 0;
+var currentOrientation = "base";
 
 var activeFaceTris = []; //array to hold meshes for the active 'face tris'; triangles filling in the hole in the 3 sub-pyramids
 //used for interactivity mimicking the behavior of the 2d canvas scene.
+
+var fractalMeshes = []; //array to hold the fractal mesh to render at fractalMeshes[depth]
+
+//for camera animating
+const camAnimation = {active: false, t: 0, duration: 0.8, from: null, to: null}
+var camState = null; //{target, quaternion, distance}
+const m = new THREE.Matrix4(); //for getting cam state
+
+const defaultFaceTriColor = new THREE.Color(0x2f2f2f);
+const filledFaceTriColor = new THREE.Color(0xafafaf);
+
+//globals for tri hover fx
+let activeFaceTri = {
+    mesh: null,
+    distAlongNormal: null,
+    enabled: false
+};
+
+let prevActiveFaceTri = {
+    mesh: null,
+    distAlongNormal: null,
+    enabled: false
+};
 
 //uniforms for shaders
 const uniforms = {
     uMouse: {value: new THREE.Vector2(0.5, 0.5)},
     uResolution: {value: new THREE.Vector2(window.innerWidth, window.innerHeight)},
-    uBaseColor: {value: new THREE.Color(0xffffff)},
+    uBaseColor: {value: new THREE.Color(0x4f4f4f)},
     uColorNear: {value: new THREE.Color(0x4d4dff)},
     uRadius: {value: 0.2},        //fraction of screen height
     uDepthPower: {value: 1.0},     //higher = deeper pyramids lose the highlight faster
@@ -85,6 +110,80 @@ function handleKeyDown(e){
     }
 }
 
+function handleClick(){
+    if(activeFaceTri.mesh != null){
+        //we want to pan the camera to the subsection of the pyramid that the user clicks on (corresponding to the active tri mesh).
+        //read userdata of clicked mesh
+
+        //check if we want to transition or display a menu instead;
+        if(!!document.querySelector(".showContent").querySelector('[data-transitiontarget]')){
+            console.log("current trigroup has a transitiontarget child.");
+        }
+
+        //create the top face; other 2 faces can be obtained by moving this one.
+        let topFace = [];
+        let nextFace = [];
+        //move bottom two corners of face along vertex from corner to apex
+        topFace[0] = currentFace[0].clone().lerp(currentFace[2], 0.5);
+        topFace[1] = currentFace[1].clone().lerp(currentFace[2], 0.5);
+        //apex vector
+        topFace[2] = currentFace[2].clone();
+
+        //first check if we are going backwards, by checking if the depth does not match the currentdepth.
+        //the orientation also has to match the current orientation.
+        if(activeFaceTri.mesh.userData.depth != currentDepth && currentDepth != 0){
+            currentOrientation = activeFaceTri.mesh.userData.orientation;
+            console.log("USE PREV FACE");
+            //going backwards
+            prevDepth = currentDepth;
+            currentDepth--;
+            //consume prev face
+            nextFace = prevFaces.pop();
+            setFace(nextFace);
+            scene.remove(fractalMeshes[prevDepth]);
+            scene.add(fractalMeshes[currentDepth]);
+            return;
+        }
+        else if(activeFaceTri.mesh.userData.orientation == "top"){
+            //use top face
+            nextFace = topFace;
+        } else if(activeFaceTri.mesh.userData.orientation == "right"){
+            //create right face
+            let moveVec = new THREE.Vector3;
+            moveVec = topFace[1].clone().sub(topFace[2]);
+            //bottom left
+            nextFace[0] = topFace[0].clone().addScaledVector((moveVec), 1);
+            //bottom right
+            nextFace[1] = topFace[1].clone().addScaledVector((moveVec), 1);
+            //top
+            nextFace[2] = topFace[2].clone().addScaledVector((moveVec), 1);
+
+        } else {
+            //left face
+            let moveVec = new THREE.Vector3;
+            moveVec = topFace[0].clone().sub(topFace[2]);
+            
+            //bottom left
+            nextFace[0] = topFace[0].clone().addScaledVector((moveVec), 1);
+            //bottom right
+            nextFace[1] = topFace[1].clone().addScaledVector((moveVec), 1);
+            //top
+            nextFace[2] = topFace[2].clone().addScaledVector((moveVec), 1);
+
+            console.log(nextFace);
+        }
+
+        //set face
+        currentOrientation = activeFaceTri.mesh.userData.orientation;
+        prevFaces.push(currentFace);
+        prevDepth = currentDepth;
+        currentDepth++;
+        scene.remove(fractalMeshes[prevDepth]);
+        scene.add(fractalMeshes[currentDepth]);
+        setFace(nextFace);
+    }
+}
+
 function checkIntersect(){
     //
     raycaster.setFromCamera(mouseInScene, camera);
@@ -93,10 +192,36 @@ function checkIntersect(){
     for(const activeTri of activeFaceTris){
         const intersects = raycaster.intersectObject(activeTri, false);
         if(intersects.length > 0){
-            //player hovering over one of the tris; toggle its 'onhover' effect.
-            console.log("PLAYER ENTER ACTIVE TRI");
+            //player hovering over one of the tris; set it to the current active tri and remove the previous one (if necessary)
+            //if current tri is same as active tri then ignore
+            if(activeTri == activeFaceTri.mesh) continue;
+            document.body.style.cursor = 'pointer';
+            if(activeFaceTri.mesh != null) {
+                //console.log("set prev tri");
+                resetFaceTri(prevActiveFaceTri);
+                prevActiveFaceTri.mesh = activeFaceTri.mesh;
+            } 
+            resetFaceTri(activeFaceTri);
+            activeFaceTri.mesh = activeTri;
+        } else if(activeTri == activeFaceTri.mesh && activeFaceTri.enabled){
+            // if no intersects while there is an active tri, then the player stopped hovering the tri.
+            document.body.style.cursor = 'default';
+            resetFaceTri(prevActiveFaceTri);
+            prevActiveFaceTri.mesh = activeFaceTri.mesh;
+            disableFaceTri(activeFaceTri);
         }
     }
+}
+
+function resetFaceTri(ft){
+    ft.distAlongNormal = 0;
+    ft.enabled = true;
+}
+
+function disableFaceTri(ft){
+    ft.distAlongNormal = 0;
+    ft.enabled = false;
+    ft.mesh = null;
 }
 
 //returns {position, target, up} for a camera looking at a face
@@ -123,6 +248,59 @@ function faceView(face, margin = 1.1){
     return {position: target.clone().addScaledVector(normal, dist), target, up, normal};
 }
 
+//camera animations
+
+//translate the current view into a camera state
+function viewToState(view){
+    m.lookAt(view.position, view.target, view.up);
+    return {
+        target: view.target.clone(),
+        quaternion: new THREE.Quaternion().setFromRotationMatrix(m),
+        dist: view.position.distanceTo(view.target),
+    };
+}
+
+function applyState(state){
+    camera.quaternion.copy(state.quaternion);
+    //camera is looking at local -Z, so camera pos is target + localZ * distance
+    camera.position.set(0, 0, 1).applyQuaternion(state.quaternion).multiplyScalar(state.dist).add(state.target);
+}
+
+function startCameraTransition(view, duration = 0.8){
+    //animate from current camera pos to view
+    const to = viewToState(view);
+    if(!camState){
+        //first call
+        camState = to;
+        applyState(camState);
+        return;
+    }
+    //set params
+    camAnimation.from = {target: camState.target.clone(), quaternion: camState.quaternion.clone(), dist: camState.dist};
+    camAnimation.to = to;
+    camAnimation.t = 0;
+    camAnimation.duration = duration;
+    camAnimation.active = true;
+}
+
+//ease in/out function used for cam animation
+const easeInOutCubic = (t) => t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3) / 2;
+
+function updateCameraTransition(delta){
+    if(!camAnimation.active) return;
+    //never go past 1 in the time value
+    camAnimation.t = Math.min(camAnimation.t + delta / camAnimation.duration, 1);
+    //smoothing value
+    var k = easeInOutCubic(camAnimation.t);
+    var {from, to} = camAnimation;
+    //update camera state
+    camState.target.lerpVectors(from.target, to.target, k);
+    camState.quaternion.slerpQuaternions(from.quaternion, to.quaternion, k);
+    camState.dist = THREE.MathUtils.lerp(from.dist, to.dist, k);
+    applyState(camState);
+    if(camAnimation.t >= 1) camAnimation.active = false;
+}
+
 //update shader with the normal and plane of the side of the fractal facing the camera
 //assuming mesh isnt rotated
 function updateDepthUniforms(view){
@@ -140,15 +318,21 @@ function updateDepthUniforms(view){
 function setFace(face){
     currentFace = face;
     const view = faceView(face);
-    applyView(view);
+    //applyView(view);
+    startCameraTransition(view);
     updateDepthUniforms(view);
+    //also create new highlight tris; only remove old ones when going up a level.
+    if(prevDepth > currentDepth){
+        clearHighlightTris();
+    }
+    createHighlightTris(face);
 }
 
-function applyView(view) {
-    camera.up.copy(view.up);
-    camera.position.copy(view.position);
-    camera.lookAt(view.target);
-}
+// function applyView(view) {
+//     camera.up.copy(view.up);
+//     camera.position.copy(view.position);
+//     camera.lookAt(view.target);
+// }
 
 function createPyramidGeometry(){
     const tris = [
@@ -187,6 +371,18 @@ function createFractalPositions(depth){
     return nodes;
 }
 
+function clearHighlightTris(){
+    //clear the last 3 tris on active tris, because new ones get pushed to the end
+    console.log("SPLICE");
+    for(let i=0;i<3;i++){
+        let mesh = activeFaceTris.pop();
+        scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+        mesh = undefined;
+    }
+}
+
 function createHighlightTris(face){
     //create a triangle plane to 'fill' the empty space in the center of the 3 sub-pyramids facing the camera.
 
@@ -196,12 +392,14 @@ function createHighlightTris(face){
     let topTri = [];
     let verts = new Float32Array(9);
     //move bottom two corners of face along vertex from corner to apex
-    topTri[0] = face[0].clone().addScaledVector((P.clone().sub(face[0])), 0.75);
+    //(relative to this face's own apex, not the global P, so it works for any sub-face)
+    topTri[0] = face[0].clone().lerp(face[2], 0.75);
     topTri[0].toArray(verts, 0);
-    topTri[1] = face[1].clone().addScaledVector((P.clone().sub(face[1])), 0.75);
+    topTri[1] = face[1].clone().lerp(face[2], 0.75);
     topTri[1].toArray(verts, 3);
-    //apex vector
-    topTri[2] = face[2].clone().addScaledVector((new THREE.Vector3(0, -H, 1)), 0.5);
+    //bottom point: halfway between the face's apex and the midpoint of its base
+    const baseMid = face[0].clone().add(face[1]).multiplyScalar(0.5);
+    topTri[2] = face[2].clone().lerp(baseMid, 0.5);
     //topTri[2] = face[2].clone().add(new THREE.Vector3(0, -H/2, 1));
     topTri[2].toArray(verts, 6);
     miniTris.push(verts);
@@ -232,22 +430,33 @@ function createHighlightTris(face){
     topTri[2].clone().addScaledVector((moveVec), 2).toArray(verts3, 6);
     miniTris.push(verts3);
     //add triangles to scene
+    let c = 0;
     for(const triVerts of miniTris){
-        makeTriMesh(triVerts);
+        makeTriMesh(triVerts, c);
+        c++;
     }
 
 }
 
-function makeTriMesh(vertices){
-    console.log(vertices);
+function makeTriMesh(vertices, c){
+    //console.log(vertices);
     const triGeo = new THREE.BufferGeometry();
     triGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     triGeo.computeVertexNormals();
     const triMat = new THREE.MeshBasicMaterial({
-        color: 0xff00ff,
+        color: defaultFaceTriColor,
         side: THREE.DoubleSide
     });
     var tri = new THREE.Mesh(triGeo, triMat);
+    //assign user data
+    let torientation = "";
+    if(c == 0) torientation = "top";
+    else if(c == 1) torientation = "right";
+    else if(c == 2) torientation = "left";
+    tri.userData = {
+        orientation: torientation, 
+        depth: currentDepth
+    };
     scene.add(tri);
     activeFaceTris.push(tri);
 }
@@ -262,8 +471,31 @@ function init(){
     renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
-    document.body.appendChild(renderer.domElement);
+    //prepend so the 3d canvas sits underneath the 2d overlay canvas (#maincanvas)
+    document.body.prepend(renderer.domElement);
 
+    fractalMeshes.push(createFractalMesh(4));
+    fractalMeshes.push(createFractalMesh(5));
+    fractalMeshes.push(createFractalMesh(6));
+
+    //fractal.instanceColor.needsUpdate = true;
+    scene.add(fractalMeshes[currentDepth]);
+
+    //createHighlightTris(currentFace);
+    
+
+    //const cameraLight = new THREE.PointLight(0xffffff, 5, 5, 1); //color, intensity, distance, decay
+    //camera.add(cameraLight);
+    //scene.add(new THREE.AmbientLight(0x404040, 5));
+
+    //scene.add(camera);
+    
+    window.addEventListener('resize', onResize);
+    animate();
+
+}
+
+function createFractalMesh(depth){
     // Lit material 
     const material = new THREE.MeshStandardMaterial({
         color: 0xffffff,          // multiplied by per-instance colour below
@@ -272,7 +504,7 @@ function init(){
     });
 
     //create fractal vertices
-    const nodes = createFractalPositions(4);
+    const nodes = createFractalPositions(depth);
     fractal = new THREE.InstancedMesh(createPyramidGeometry(), cursorHighlightMaterial, nodes.length);
     fractal.frustumCulled = false; //dont mis cull instanced meshes
 
@@ -292,21 +524,7 @@ function init(){
         //fractal.setColorAt(i, color);
     });
     fractal.instanceMatrix.needsUpdate = true;
-    //fractal.instanceColor.needsUpdate = true;
-    scene.add(fractal);
-
-    createHighlightTris(currentFace);
-    
-
-    //const cameraLight = new THREE.PointLight(0xffffff, 5, 5, 1); //color, intensity, distance, decay
-    //camera.add(cameraLight);
-    //scene.add(new THREE.AmbientLight(0x404040, 5));
-
-    //scene.add(camera);
-    
-    window.addEventListener('resize', onResize);
-    animate();
-
+    return fractal;
 }
 
 function onResize(){
@@ -321,7 +539,43 @@ function onResize(){
 // render loop
 function animate() {
     requestAnimationFrame(animate);
-    //fractal.rotation.y += 0.003; //temp rot for test
+    clock.update();
+    const delta = clock.getDelta();
+    // interaction effects 
+    handleTriFX(delta);
+    updateCameraTransition(delta);
     renderer.render(scene, camera);
 }
+
+function handleTriFX(delta){
+    //handle color effects
+    handleTriFillOnHover(delta);
+}
+
+function handleTriFillOnHover(delta){
+    //lerp hover fill
+    const alpha = 1 - Math.exp(-5 * delta);
+    if(activeFaceTri.enabled){
+        activeFaceTri.mesh.material.color.lerpHSL(filledFaceTriColor, alpha);
+        //move along normal towards camera
+        //activeFaceTri.mesh.position.addScaledVector(uniforms.uFaceNormal.value.clone(), -alpha/100);
+
+    }
+    //backfill ('un'hover)
+    if(prevActiveFaceTri.enabled){
+        prevActiveFaceTri.mesh.material.color.lerpHSL(defaultFaceTriColor, alpha);
+
+        //check for when to stop backfilling
+        if(Math.abs(prevActiveFaceTri.mesh.material.color.getHex() - defaultFaceTriColor.getHex()) < 1000){
+            prevActiveFaceTri.mesh.material.color.set(defaultFaceTriColor);
+            disableFaceTri(prevActiveFaceTri);
+        }
+    }
+
+}
+
+// misc helpers
+// function lerp(start, end, t) {
+//     return start + (end - start) * t; // Equivalent formula to (1 - t) * start + t * end
+// }
 
