@@ -1,7 +1,15 @@
 import * as THREE from 'three';
-import fragmentShader from './shaders/highlightNearMouseFragment.glsl?raw';
-import vertexShader from './shaders/highlightNearMouseVertex.glsl?raw';
-import { update } from 'three/examples/jsm/libs/tween.module.js';
+import highlightfragmentShader from './shaders/highlightNearMouseFragment.glsl?raw';
+import highlightvertexShader from './shaders/highlightNearMouseVertex.glsl?raw';
+import glitchFragShader from './shaders/triangleGlitchFragment.glsl?raw';
+import glitchVertShader from './shaders/triangleGlitchVertex.glsl?raw';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 document.addEventListener("DOMContentLoaded", init);
 document.addEventListener("keydown", handleKeyDown);
@@ -38,8 +46,12 @@ var currentOrientation = "base";
 
 var activeFaceTris = []; //array to hold meshes for the active 'face tris'; triangles filling in the hole in the 3 sub-pyramids
 //used for interactivity mimicking the behavior of the 2d canvas scene.
+//var activeTriOutlines = [] //hold line meshes for active face tris
 
 var fractalMeshes = []; //array to hold the fractal mesh to render at fractalMeshes[depth]
+
+//for postprocessing
+var composer;
 
 //for camera animating
 const camAnimation = {active: false, t: 0, duration: 0.8, from: null, to: null}
@@ -63,25 +75,39 @@ let prevActiveFaceTri = {
 };
 
 //uniforms for shaders
-const uniforms = {
+const highlightuniforms = {
     uMouse: {value: new THREE.Vector2(0.5, 0.5)},
     uResolution: {value: new THREE.Vector2(window.innerWidth, window.innerHeight)},
-    uBaseColor: {value: new THREE.Color(0x4f4f4f)},
-    uColorNear: {value: new THREE.Color(0x4d4dff)},
+    uBaseColor: {value: new THREE.Color(0x1f1f1f)},
+    uColorNear: {value: new THREE.Color(0x1d1dff)},
     uRadius: {value: 0.2},        //fraction of screen height
-    uDepthPower: {value: 1.0},     //higher = deeper pyramids lose the highlight faster
+    uDepthPower: {value: 1.5},     //higher = deeper pyramids lose the highlight faster
     //set by updateDepthUniforms() whenever the camera face changes
     uFaceNormal: {value: new THREE.Vector3()},
     uFacePlane: {value: 0},
     uDepthSpan: {value: 1}
 };
 
+const glitchUniforms = {
+    tDiffuse: {},
+    uTime: {value: 0},
+    uIntensity: {value: 0.01},
+    uResolution: {value: new THREE.Vector2(window.innerWidth, window.innerHeight)}
+}
+
 //shaders
 const cursorHighlightMaterial = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
-    uniforms, //default vertex shader
-    vertexShader,
-    fragmentShader
+    uniforms: highlightuniforms, //default vertex shader
+    vertexShader: highlightvertexShader,
+    fragmentShader: highlightfragmentShader
+});
+
+const glitchShader = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    uniforms: glitchUniforms, 
+    vertexShader: glitchVertShader,
+    fragmentShader: glitchFragShader
 });
 
 const raycaster = new THREE.Raycaster();
@@ -89,7 +115,7 @@ var mouseInScene = new THREE.Vector2();
 
 //events
 window.addEventListener('pointermove', (e) => {
-    uniforms.uMouse.value.set(
+    highlightuniforms.uMouse.value.set(
         e.clientX / window.innerWidth,
         1.0 - e.clientY / window.innerHeight
     );
@@ -135,6 +161,27 @@ function handleKeyDown(e){
     }
 }
 
+//same tri group stacking as trimenu
+const triGroupStack = [document.querySelector(".triGroup")];
+//triContent children are ordered top, right, left (same order triMenu.js reads them in)
+const ORIENTATION_CHILD_INDEX = { top: 0, right: 1, left: 2 };
+
+function currentTriGroup(){
+    return triGroupStack[triGroupStack.length - 1];
+}
+
+//true if any triContent in the group transitions into another group
+function triGroupHasTransitions(group){
+    return !!group && !!group.querySelector('[data-transitiontarget]');
+}
+
+//the group a tri of this orientation leads to, or null if that triContent has no transition target
+function getTransitionTarget(group, orientation){
+    const child = group?.children[ORIENTATION_CHILD_INDEX[orientation]];
+    const targetId = child?.getAttribute('data-transitiontarget');
+    return targetId ? document.getElementById(targetId) : null;
+}
+
 function handleClick(){
     if(activeFaceTri.mesh != null){
         //we want to pan the camera to the subsection of the pyramid that the user clicks on (corresponding to the active tri mesh).
@@ -144,8 +191,10 @@ function handleClick(){
         if(camAnimation.active == true) return;
 
         //check if we want to transition or display a menu instead;
-        if(!!document.querySelector(".showContent").querySelector('[data-transitiontarget]')){
-            console.log("current trigroup has a transitiontarget child.");
+        let infoLayer = 0;
+        if(triGroupHasTransitions(currentTriGroup())){
+        } else {
+            infoLayer = 1;
         }
 
         //create the top face; other 2 faces can be obtained by moving this one.
@@ -167,12 +216,14 @@ function handleClick(){
             currentDepth--;
             //consume prev face
             nextFace = prevFaces.pop();
+            if(triGroupStack.length > 1) triGroupStack.pop();
             setFace(nextFace);
             scene.remove(fractalMeshes[prevDepth]);
             scene.add(fractalMeshes[currentDepth]);
             return;
         }
-        else if(activeFaceTri.mesh.userData.orientation == "top"){
+        if(infoLayer == 1) return;
+        if(activeFaceTri.mesh.userData.orientation == "top"){
             //use top face
             nextFace = topFace;
         } else if(activeFaceTri.mesh.userData.orientation == "right"){
@@ -205,6 +256,7 @@ function handleClick(){
         //set face
         currentOrientation = activeFaceTri.mesh.userData.orientation;
         prevFaces.push(currentFace);
+        triGroupStack.push(getTransitionTarget(currentTriGroup(), currentOrientation));
         prevDepth = currentDepth;
         currentDepth++;
         scene.remove(fractalMeshes[prevDepth]);
@@ -342,9 +394,9 @@ function updateDepthUniforms(view){
     for(const v of PYRAMID_VERTS){
         span = Math.max(span, plane - v.dot(view.normal));
     }
-    uniforms.uFaceNormal.value.copy(view.normal);
-    uniforms.uFacePlane.value = plane;
-    uniforms.uDepthSpan.value = span;
+    highlightuniforms.uFaceNormal.value.copy(view.normal);
+    highlightuniforms.uFacePlane.value = plane;
+    highlightuniforms.uDepthSpan.value = span;
 }
 
 //point the camera at a face; call this (not applyView) when the face or aspect changes
@@ -357,8 +409,10 @@ function setFace(face){
     //also create new highlight tris; only remove old ones when going up a level.
     if(prevDepth > currentDepth){
         clearHighlightTris();
+    } else {
+        createHighlightTris(face);
     }
-    createHighlightTris(face);
+    
 }
 
 // function applyView(view) {
@@ -406,18 +460,29 @@ function createFractalPositions(depth){
 
 function clearHighlightTris(){
     //clear the last 3 tris on active tris, because new ones get pushed to the end
-    console.log("SPLICE");
     for(let i=0;i<3;i++){
         let mesh = activeFaceTris.pop();
         scene.remove(mesh);
         mesh.geometry.dispose();
         mesh.material.dispose();
+        let line = mesh.userData.outline;
+        scene.remove(line);
+        line.geometry.dispose();
+        line.material.dispose();
         mesh = undefined;
     }
 }
 
 function createHighlightTris(face){
     //create a triangle plane to 'fill' the empty space in the center of the 3 sub-pyramids facing the camera.
+
+    let dashed = true;
+    if(triGroupHasTransitions(currentTriGroup())){
+        console.log("current trigroup has a transitiontarget child.");
+    } else {
+        console.log("current trigroup DOES NOT HAVE a transitiontarget child.");
+        dashed = false;
+    }
 
     //we want 3 faces
     let miniTris = [];
@@ -465,19 +530,22 @@ function createHighlightTris(face){
     //add triangles to scene
     let c = 0;
     for(const triVerts of miniTris){
-        makeTriMesh(triVerts, c);
+        makeTriMesh(triVerts, c, dashed);
         c++;
     }
 
 }
 
-function makeTriMesh(vertices, c){
+function makeTriMesh(vertices, c, dashed){
+
     //console.log(vertices);
     const triGeo = new THREE.BufferGeometry();
     triGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
     triGeo.computeVertexNormals();
     const triMat = new THREE.MeshBasicMaterial({
         color: defaultFaceTriColor,
+        transparent: true,
+        opacity: 0.2,
         side: THREE.DoubleSide
     });
     var tri = new THREE.Mesh(triGeo, triMat);
@@ -486,12 +554,52 @@ function makeTriMesh(vertices, c){
     if(c == 0) torientation = "top";
     else if(c == 1) torientation = "right";
     else if(c == 2) torientation = "left";
+
+    //get outline mesh
+    let line = makeTriOutline(vertices, dashed)
+
     tri.userData = {
         orientation: torientation, 
-        depth: currentDepth
+        depth: currentDepth,
+        outline: line
     };
     scene.add(tri);
+    scene.add(line);
     activeFaceTris.push(tri);
+}
+
+function makeTriOutline(vertices, dashed){            
+    const v = Array.from(vertices);
+    //copy array and add first 3 pts to end to make a closed loop
+    const pts = [...v, v[0], v[1], v[2]];     
+    const geo = new LineGeometry();
+    geo.setPositions(pts);
+
+    //get perimeter length
+    const a = new THREE.Vector3().fromArray(v, 0), b = new THREE.Vector3().fromArray(v, 3), c = new THREE.Vector3().fromArray(v, 6);
+    const perim = a.distanceTo(b) + b.distanceTo(c) + c.distanceTo(a);
+
+    //check if we want the dashed line or full line
+
+
+    const mat = new LineMaterial({
+        color: 0xffffff,
+        linewidth: 7 * (Math.pow(0.5, currentDepth)),
+        transparent: true,
+        opacity: 1,
+        depthTest: false, //always draw on top of the fractal and the tri
+        dashed: dashed,
+        dashSize: perim * 0.2,
+        gapSize:  perim * 0.8,
+        resolution: new THREE.Vector2(window.innerWidth, window.innerHeight),
+    });
+
+    const line = new Line2(geo, mat);
+    line.computeLineDistances(); // required for dashes
+    line.renderOrder = 10;
+    line.userData.perim = perim;
+    line.userData.fadePhase = 0; //start fully transparent and fade in
+    return line;
 }
 
 function init(){
@@ -506,6 +614,14 @@ function init(){
     renderer.setSize(window.innerWidth, window.innerHeight);
     //prepend so the 3d canvas sits underneath the 2d overlay canvas (#maincanvas)
     document.body.prepend(renderer.domElement);
+
+    //postprocessing
+    composer = new EffectComposer( renderer );
+    composer.addPass( new RenderPass( scene, camera ) );
+    composer.addPass( new ShaderPass( glitchShader ));
+
+    const outputPass = new OutputPass();
+    composer.addPass( outputPass );
 
     fractalMeshes.push(createFractalMesh(4));
     fractalMeshes.push(createFractalMesh(5));
@@ -564,8 +680,12 @@ function onResize(){
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
-    uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+    highlightuniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+    //update linematerial resolution? TODO
+    composer.setSize(window.innerWidth, window.innerHeight);
+    glitchUniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
     setFace(currentFace); //perspective is based on aspect so update
+    
 }
 
 
@@ -574,10 +694,34 @@ function animate() {
     requestAnimationFrame(animate);
     clock.update();
     const delta = clock.getDelta();
+    glitchUniforms.uTime.value += delta;
     // interaction effects 
     handleTriFX(delta);
     updateCameraTransition(delta);
-    renderer.render(scene, camera);
+    // post processing (composer's RenderPass renders the scene)
+    updateOutlines(delta);
+    composer.render();
+}
+
+const outlineFade = 0.8; //seconds for one fade direction (0->1 or 1->0)
+
+function updateOutlines(delta){
+    for(let tri of activeFaceTris){
+        let line = tri.userData.outline;
+        if(line.material.dashed){
+            // move segment
+            line.material.dashOffset -= line.userData.perim * 0.003;
+        } else {
+            //full border fading in/out:
+            //fadePhase runs 0->2 per full pulse: 0->1 fades in, 1->2 fades out
+            line.userData.fadePhase = (line.userData.fadePhase + delta / outlineFade) % 2;
+            //cosine ease in/out
+            line.material.opacity = 0.5 - 0.5 * Math.cos(Math.PI * line.userData.fadePhase);
+        }
+
+
+
+    }
 }
 
 function handleTriFX(delta){

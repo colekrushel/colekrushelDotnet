@@ -286,7 +286,8 @@
 							}
 						break;
 				}
-               
+
+                
 				selectedInfoTri = 0;
 				activeTriFill = 0;
 				lastActiveTriFill = 0;

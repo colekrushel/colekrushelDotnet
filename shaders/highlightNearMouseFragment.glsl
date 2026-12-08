@@ -22,7 +22,7 @@ void main() {
 
   // light shading on faces facing camera
   vec3 n = normalize(outViewNormal);
-  float shade = (0.55 + 0.45 * max(n.z, 0.0));
+  float shade = (0.35 + 0.45 * max(n.z, 0.0));
   // make faces away from camera darker regardless of highlight
   shade = shade * (clamp(depthWeight*1.0, 0.5, 1.0));
   
