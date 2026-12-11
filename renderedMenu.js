@@ -54,7 +54,7 @@ var fractalMeshes = []; //array to hold the fractal mesh to render at fractalMes
 var composer;
 
 //for camera animating
-const camAnimation = {active: false, t: 0, duration: 0.8, from: null, to: null}
+const camAnimation = {active: false, t: 0, duration: 0.8, from: null, to: null, onComplete: null}
 var camState = null; //{target, quaternion, distance}
 const m = new THREE.Matrix4(); //for getting cam state
 
@@ -129,36 +129,55 @@ window.addEventListener('pointermove', (e) => {
 
 // FOR DEBUGGING
 function handleKeyDown(e){
+    if(e.code != "KeyD" && e.code != "KeyA") return;
+    //ignore presses mid-rotation (also stops held-key repeats from stacking rotations)
+    if(camAnimation.active) return;
+
+    //fade the current content out while rotating
+    const group = currentTriGroup();
+    const wasShown = !!group && group.classList.contains("showContent");
+    if(wasShown) setContentVisible(group, false);
+
     switch(e.code){
         case "KeyD":
             if(currentFace == FACES.front){
-                setFace(FACES.right);
+                setFace(FACES.right, true);
             } else if (currentFace == FACES.right){
-                setFace(FACES.back);
+                setFace(FACES.back, true);
             } else if(currentFace == FACES.back){
-                setFace(FACES.left);
+                setFace(FACES.left, true);
             } else if(currentFace == FACES.left){
-                setFace(FACES.front);
+                setFace(FACES.front, true);
             } else {
-                setFace(FACES.front);
+                setFace(FACES.front, true);
             }
             
         break;
         case "KeyA":
             if(currentFace == FACES.front){
-                setFace(FACES.left);
+                setFace(FACES.left, true);
             } else if (currentFace == FACES.left){
-                setFace(FACES.back);
+                setFace(FACES.back, true);
             } else if(currentFace == FACES.back){
-                setFace(FACES.right);
+                setFace(FACES.right, true);
             } else if(currentFace == FACES.right){
-                setFace(FACES.front);
+                setFace(FACES.front, true);
             } else {
-                setFace(FACES.front);
+                setFace(FACES.front, true);
             }
-            
+
         break;
     }
+
+    //fade the content back in once the camera has finished rotating
+    //(setFace -> startCameraTransition has just reset onComplete, so set it after)
+    if(wasShown) camAnimation.onComplete = () => setContentVisible(group, true);
+}
+
+//swap showContent/hideContent to play the fade in/out animations defined in index.html
+function setContentVisible(group, visible){
+    group.classList.remove(visible ? "hideContent" : "showContent");
+    group.classList.add(visible ? "showContent" : "hideContent");
 }
 
 //same tri group stacking as trimenu
@@ -365,6 +384,7 @@ function startCameraTransition(view, duration = 0.8){
     camAnimation.to = to;
     camAnimation.t = 0;
     camAnimation.duration = duration;
+    camAnimation.onComplete = null; //callers can set this after starting a transition
     camAnimation.active = true;
 }
 
@@ -383,7 +403,14 @@ function updateCameraTransition(delta){
     camState.quaternion.slerpQuaternions(from.quaternion, to.quaternion, k);
     camState.dist = THREE.MathUtils.lerp(from.dist, to.dist, k);
     applyState(camState);
-    if(camAnimation.t >= 1) camAnimation.active = false;
+    if(camAnimation.t >= 1){
+        camAnimation.active = false;
+        if(camAnimation.onComplete){
+            const done = camAnimation.onComplete;
+            camAnimation.onComplete = null;
+            done();
+        }
+    }
 }
 
 //update shader with the normal and plane of the side of the fractal facing the camera
@@ -400,14 +427,18 @@ function updateDepthUniforms(view){
 }
 
 //point the camera at a face; call this (not applyView) when the face or aspect changes
-function setFace(face){
+function setFace(face, rotating = false){
     currentFace = face;
     const view = faceView(face);
     //applyView(view);
     startCameraTransition(view);
     updateDepthUniforms(view);
-    //also create new highlight tris; only remove old ones when going up a level.
-    if(prevDepth > currentDepth){
+    //highlight tris: rotating swaps the current level's tris for the new face's,
+    //going up a level removes them, going down a level adds a new set on top.
+    if(rotating){
+        clearHighlightTris();
+        createHighlightTris(face);
+    } else if(prevDepth > currentDepth){
         clearHighlightTris();
     } else {
         createHighlightTris(face);
